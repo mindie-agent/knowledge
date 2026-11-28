@@ -264,10 +264,11 @@ def enforce_query_budget(payload, index, *, navigation_only=False, derive=None):
     if derive is not None:
         derive(payload)
 
-    while finalize_usage_estimate(payload) > token_budget and payload.get("unverified_cards"):
-        payload["unverified_cards"].pop()
-        if not payload["unverified_cards"]:
-            payload.pop("unverified_cards", None)
+    for bucket in ("reference_cards", "unverified_cards"):
+        while finalize_usage_estimate(payload) > token_budget and payload.get(bucket):
+            payload[bucket].pop()
+            if not payload[bucket]:
+                payload.pop(bucket)
 
     if finalize_usage_estimate(payload) > token_budget:
         _shed_related_previews(payload)

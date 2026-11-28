@@ -338,6 +338,7 @@ class Service:
                 include_unknown=args.get("include_unknown", False),
                 include_archived=args.get("include_archived", False),
                 navigation_only=args.get("navigation_only", False),
+                intent=args.get("intent", "apply"),
                 run_id=args.get("run_id"),
                 mode=args.get("mode", "reuse"),
                 ledger_entries=args.get("ledger_entries"),
@@ -376,9 +377,9 @@ class Service:
         if method == "explain":
             allowed = {"ref", "refs", "conditions", "known_refs", "token_budget", "run_id",
                        "mode", "ledger_entries", "bottleneck_summary",
-                       "native_subcontext", "goal"}
+                       "native_subcontext", "goal", "intent"}
             if not set(args) <= allowed or (args.get("ref") is None and args.get("refs") is None):
-                raise ValueError("explain accepts only ref or refs plus optional conditions/known_refs/token_budget")
+                raise ValueError("explain accepts only ref or refs plus optional conditions/known_refs/token_budget/intent")
             explain_args = dict(args)
             if "token_budget" not in explain_args:
                 explain_args["token_budget"] = 24000 if explain_args.get("mode") == "explore" else 16000

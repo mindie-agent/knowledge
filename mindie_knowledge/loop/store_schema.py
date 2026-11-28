@@ -430,12 +430,14 @@ class QueryMixin:
               domain_path=None, token_budget=None, include_unknown=False,
               include_archived=False, navigation_only=False, run_id=None,
               mode="reuse", ledger_entries=None, bottleneck_summary=None,
-              native_subcontext=False, goal=""):
+              native_subcontext=False, goal="", intent="apply"):
+        if intent not in ("apply", "reference"):
+            raise ValueError("intent must be apply or reference")
         if token_budget is None:
             token_budget = 24000 if mode == "explore" else 8000
         options = dict(mode=mode, ledger_entries=ledger_entries,
                        bottleneck_summary=bottleneck_summary,
-                       native_subcontext=native_subcontext, goal=goal)
+                       native_subcontext=native_subcontext, goal=goal, intent=intent)
         graded = continuation is None and self.graded.available()
         if not graded:
             result = self._query_materials(query, limit, conditions, continuation)

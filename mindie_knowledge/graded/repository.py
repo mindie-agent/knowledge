@@ -453,21 +453,12 @@ class GradedRepository:
                 for parent in item["inherited_rules"]:
                     parent["ref"] = self.ref(parent["id"], parent["revision"])
                     parent["feedback_ref"] = parent["ref"]
-            for card in result.get("cards", []):
-                card["ref"] = self.ref(card["id"], card["revision"])
-                card["unit_ref"] = self.ref(card["id"])
-                card["feedback_ref"] = card["ref"]
-                card.update(self._pending_local(index, local_by_id, card["id"]))
-            for card in result.get("foundation_cards", []):
-                card["ref"] = self.ref(card["id"], card["revision"])
-                card["unit_ref"] = self.ref(card["id"])
-                card["feedback_ref"] = card["ref"]
-                card.update(self._pending_local(index, local_by_id, card["id"]))
-            for card in result.get("unverified_cards", []):
-                card["ref"] = self.ref(card["id"], card["revision"])
-                card["unit_ref"] = self.ref(card["id"])
-                card["feedback_ref"] = card["ref"]
-                card.update(self._pending_local(index, local_by_id, card["id"]))
+            for bucket in ("cards", "foundation_cards", "unverified_cards", "reference_cards"):
+                for card in result.get(bucket, []):
+                    card["ref"] = self.ref(card["id"], card["revision"])
+                    card["unit_ref"] = self.ref(card["id"])
+                    card["feedback_ref"] = card["ref"]
+                    card.update(self._pending_local(index, local_by_id, card["id"]))
             payload = {"domain": self.store.domain, "retrieval": "graded-bm25", "page": "graded_units", **result}
             self._bind_exploration_refs(payload, index)
             enforce_query_budget(payload, index, navigation_only=navigation_only)
@@ -492,7 +483,7 @@ class GradedRepository:
             delivered.append((item["id"], delivery))
             delivered.extend((parent["id"], None)
                              for parent in item.get("inherited_rules", ()) or ())
-        for key in ("cards", "foundation_cards", "unverified_cards", "units", "requires"):
+        for key in ("cards", "foundation_cards", "unverified_cards", "reference_cards", "units", "requires"):
             delivered.extend((card["id"], delivery) for card in payload.get(key, []))
         # A trimmed result can still be delivered in the compact exploration
         # context. Its `units`/foundation/mutator views alias mounted_units;
@@ -537,7 +528,7 @@ class GradedRepository:
 
     def explain(self, ref=None, *, refs=None, conditions=None, known_refs=None,
                 token_budget=None, run_id=None, mode="reuse", ledger_entries=None,
-                bottleneck_summary=None, native_subcontext=False, goal=""):
+                bottleneck_summary=None, native_subcontext=False, goal="", intent="apply"):
         if mode not in {"reuse", "diagnose", "explore"}:
             raise ValueError("mode must be one of ['diagnose', 'explore', 'reuse']")
         if token_budget is None:
@@ -561,7 +552,7 @@ class GradedRepository:
                 requested, conditions=conditions, known_refs=known,
                 domain=self.store.domain, token_budget=token_budget, mode=mode,
                 ledger_entries=ledger_entries, bottleneck_summary=bottleneck_summary,
-                native_subcontext=native_subcontext, goal=goal)
+                native_subcontext=native_subcontext, goal=goal, intent=intent)
             local_by_id = {item["id"]: item for item in self._catalog()["local"]}
             for bucket in ("requires", "units"):
                 for item in result.get(bucket, []):
@@ -573,7 +564,7 @@ class GradedRepository:
             result["domain"] = self.store.domain
             self._bind_exploration_refs(result, index)
             single_view = {}
-            if (parts is not None and parts[0] in (None, self.store.domain)
+            if (intent == "apply" and parts is not None and parts[0] in (None, self.store.domain)
                     and any(item["id"] == parts[1]
                             for bucket in ("requires", "units") for item in result[bucket])):
                 single_view = self._legacy_view(index, parts[1])
