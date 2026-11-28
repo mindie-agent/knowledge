@@ -39,7 +39,7 @@ def mixed_query(store, legacy, query, *, limit, conditions, domain_path, token_b
                 include_unknown, include_archived=False, navigation_only=False,
                 run_id=None, mode="reuse",
                 ledger_entries=None, bottleneck_summary=None, native_subcontext=False,
-                goal=""):
+                goal="", intent="apply"):
     # `limit` is already validated by `query_request` on every path that reaches
     # here; only the caller's original `token_budget` has no other owner, since
     # the graded index below sees the derived share instead.
@@ -59,7 +59,7 @@ def mixed_query(store, legacy, query, *, limit, conditions, domain_path, token_b
                                 navigation_only=navigation_only, defer_delivery=True,
                                 run_id=run_id, mode=mode, ledger_entries=ledger_entries,
                                 bottleneck_summary=bottleneck_summary,
-                                native_subcontext=native_subcontext, goal=goal)
+                                native_subcontext=native_subcontext, goal=goal, intent=intent)
     rows = graded["results"]
     legacy_slots = limit - len(rows)
     selected_legacy = legacy["results"][:legacy_slots]
@@ -94,6 +94,8 @@ def mixed_query(store, legacy, query, *, limit, conditions, domain_path, token_b
                "domain_path_scope": "graded ranking preference only; legacy matches retain their existing domain",
                "note": "Graded rules and legacy task material retain distinct reference types. Per-source ranks are "
                        "interleaved within one limit. Legacy related_next cursors continue through the original block query."}
+    if graded.get("reference_cards"):
+        payload["reference_cards"] = graded["reference_cards"]
     if graded.get("mode", mode) == "explore":
         payload["exploration_context"] = graded.get("exploration_context")
         payload["stripped_l3_ids"] = graded.get("stripped_l3_ids", [])

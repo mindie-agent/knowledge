@@ -24,7 +24,7 @@ from .index import _ref_parts, response_token_estimate, token_estimate
 
 def explain_closure(index, refs, *, conditions=None, known_refs=None, domain=None,
                     token_budget=None, mode="reuse", ledger_entries=None,
-                    bottleneck_summary=None, native_subcontext=False, goal=""):
+                    bottleneck_summary=None, native_subcontext=False, goal="", intent="apply"):
     """Assemble an exact dependency closure without truncating any body.
 
     ``known_refs`` names only exact, currently visible ``id@revision``
@@ -33,6 +33,9 @@ def explain_closure(index, refs, *, conditions=None, known_refs=None, domain=Non
     """
     if mode not in {"reuse", "diagnose", "explore"}:
         raise ValueError("mode must be one of ['diagnose', 'explore', 'reuse']")
+    if intent not in ("apply", "reference"):
+        raise ValueError("intent must be apply or reference")
+    reference = intent == "reference"
     explore_disabled = __import__("os").environ.get("MINDIE_DISABLE_RSI_EXPLORE") == "1"
     if explore_disabled and mode == "explore":
         mode = "reuse"
@@ -68,7 +71,7 @@ def explain_closure(index, refs, *, conditions=None, known_refs=None, domain=Non
             visible.add((ident, revision))
 
     grouped = None
-    if conditions is not None:
+    if conditions is not None or reference:
         grouped = {key: match_conditions(required, conditions)
                    for key, required in index.conditions.items()}
 
@@ -101,6 +104,9 @@ def explain_closure(index, refs, *, conditions=None, known_refs=None, domain=Non
         ref_domain, ident, revision = parts
         if domain is not None and ref_domain is not None and ref_domain != domain:
             add_unresolved({"id": ident, "status": "not_found"})
+            continue
+        if reference and (ref_domain is None or revision is None):
+            add_unresolved({"id": ident, "status": "exact_reference_required"})
             continue
         if (ident, revision) in seen_requested:
             continue
@@ -157,12 +163,16 @@ def explain_closure(index, refs, *, conditions=None, known_refs=None, domain=Non
         if not unmatched:
             valid.append(ident)
             continue
+        if reference:
+            valid.append(ident)
         for node in unmatched:
             status = status_of(node)
             missing = missing_of(status)
             unit_conds = index.units[node].metadata["conditions"]
             add_unresolved({"id": node,
                             "status": "condition_mismatch" if status.status == "mismatch" else "condition_unknown",
+                            **({"applicability": status.to_dict(), "conditions": unit_conds}
+                               if reference else {}),
                             "missing_conditions": missing,
                             "required_conditions": {k: unit_conds[k] for k in missing if k in unit_conds}})
         # A matched child is still not applicable when a required premise
@@ -217,7 +227,7 @@ def explain_closure(index, refs, *, conditions=None, known_refs=None, domain=Non
                 "inherits_from": inherits,
                 "content": unit.body,
                 "applicability": status.to_dict() if status is not None else None,
-                "ready_to_apply": bool(status is not None and status.status == "matched"
+                "ready_to_apply": bool(not reference and status is not None and status.status == "matched"
                                        and unit.status == "active"),
                 "missing_conditions": missing_of(status) if status is not None else []}
 
@@ -294,7 +304,7 @@ def explain_closure(index, refs, *, conditions=None, known_refs=None, domain=Non
                          "has_more": any(item["status"] == "budget_excluded"
                                          for item in unresolved_out)},
                "mode": mode}
-    if mode == "explore":
+    if mode == "explore" and not reference:
         rows, seen = [], set()
         for item in [*requires_out, *units_out]:
             if item["id"] not in seen:

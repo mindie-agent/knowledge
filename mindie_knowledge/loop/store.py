@@ -384,7 +384,7 @@ class Store(MaterialMixin, OutboxMixin, QueryMixin):
         offset-based reading path is reachable through this interface.
         """
         supported = {"refs", "conditions", "known_refs", "token_budget", "run_id",
-                     "mode", "ledger_entries", "bottleneck_summary", "native_subcontext", "goal"}
+                     "mode", "ledger_entries", "bottleneck_summary", "native_subcontext", "goal", "intent"}
         unknown = set(kwargs) - supported
         if unknown:
             raise TypeError(f"explain() got an unexpected keyword argument {sorted(unknown)[0]!r}")
@@ -397,6 +397,8 @@ class Store(MaterialMixin, OutboxMixin, QueryMixin):
             values = {"ref": ref, "refs": refs, **{key: kwargs.get(key) for key in supported}}
             return self.graded.explain(
                 **{key: value for key, value in values.items() if value is not None})
+        if kwargs.get("intent") not in (None, "apply"):
+            raise ValueError("reference intent requires a graded unit reference")
         parsed = parse_read_ref(ref, domain=self.domain)
         entry_id = parsed["task_id"]
         navigation_ref = task_ref(self.domain, entry_id)

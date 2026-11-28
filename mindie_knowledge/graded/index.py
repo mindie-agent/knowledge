@@ -14,6 +14,7 @@ owned data directory, never into an arbitrary caller `Path.cwd()`.
 from __future__ import annotations
 
 from collections import Counter
+from functools import partial
 import hashlib
 import json
 import math
@@ -24,16 +25,12 @@ import time
 
 from ..retrieval import query_tokens, token_counts, tokens
 from .conditions import match_conditions
+from .index_cards import card_for, reference_cards, token_estimate
 from .units import UNIT_ID, GradedUnit, canonical
 
 SKIP_DIRECTORIES = {".git", "tasks", "feedback", "index", "docs", "private"}
 MAX_UNIT_BYTES = 262_144
 FOUNDATION_SCORE = 0.05
-
-
-def token_estimate(text: str) -> int:
-    """Conservative UTF-8/4 estimate, explicitly not a model tokenizer count."""
-    return math.ceil(len(text.encode("utf-8")) / 4)
 
 
 def response_token_estimate(payload) -> int:
@@ -192,11 +189,13 @@ class RoutingIndex:
     def query(self, query, *, conditions=None, domain_path=None, limit=5, token_budget=None,
               include_unknown=False, include_archived=False, navigation_only=False,
               mode="reuse", ledger_entries=None, bottleneck_summary=None,
-              native_subcontext=False, goal=""):
+              native_subcontext=False, goal="", intent="apply"):
         if not isinstance(query, str) or not query.strip():
             raise ValueError("query must be nonempty text")
         if mode not in {"reuse", "diagnose", "explore"}:
             raise ValueError("mode must be one of ['diagnose', 'explore', 'reuse']")
+        if intent not in ("apply", "reference"):
+            raise ValueError("intent must be apply or reference")
         requested_mode = mode
         caller_initiated_explore = requested_mode == "explore"
         explore_disabled = os.environ.get("MINDIE_DISABLE_RSI_EXPLORE") == "1"
@@ -404,34 +403,15 @@ class RoutingIndex:
                     deduplicated.append(reason)
             return deduplicated
 
-        def card_for(ident, *, score, route, ready, missing):
-            unit = self.units[ident]
-            card = {"id": ident, "revision": unit.revision,
-                    "title": unit.metadata["title"], "tier": unit.metadata["tier"],
-                    "category": unit.metadata["category"],
-                    "evidence_strength": unit.metadata["evidence_strength"],
-                    "status": unit.status, "superseded_by": unit.superseded_by,
-                    "domain_path": unit.metadata["domain_path"],
-                    "match_status": {"matched": "matched", "mismatch": "mismatched",
-                                     "unknown": "condition_unknown"}[applicability[ident].status],
-                    "ready_to_apply": ready,
-                    "conditions_matched": applicability[ident].status == "matched",
-                    "missing_conditions": missing,
-                    "inherits_from": [
-                        parent for parent in unit.metadata["inherits_from"]
-                        if not (explore_disabled and self.units[parent].metadata["tier"] == "L4")
-                    ],
-                    "body_token_estimate": token_estimate(unit.body),
-                    "closure_token_estimate": token_estimate(unit.body) + sum(
-                        token_estimate(self.units[parent].body) for parent in self.closure[ident]),
-                    "route": route, "score": score}
-            if missing:
-                unit_conds = unit.metadata["conditions"]
-                card["required_conditions"] = {k: unit_conds[k] for k in missing if k in unit_conds}
-            return card
+        make_card = partial(card_for, self, applicability, explore_disabled)
 
         def finish(payload):
             nonlocal stripped_l3_ids
+            if intent == "reference" and rejected.get("mismatch"):
+                cards = reference_cards(self, applicability, bm25_for, domain_path, mode, limit,
+                                        explore_disabled, make_card, payload, token_budget)
+                if cards:
+                    payload["reference_cards"] = cards
             empty_page = not payload.get("cards") and not payload.get("results")
             has_l4 = any(
                 item.get("tier") == "L4"
@@ -483,7 +463,7 @@ class RoutingIndex:
                     unverified_cards = []
                     for u_score, ident, u_route in unknown_ranked[:cap]:
                         missing = missing_for(ident)
-                        card = card_for(ident, score=u_score, route=u_route, ready=False, missing=missing)
+                        card = make_card(ident, score=u_score, route=u_route, ready=False, missing=missing)
                         unit_conds = self.units[ident].metadata["conditions"]
                         card["required_conditions"] = {k: unit_conds[k] for k in missing if k in unit_conds}
                         unverified_cards.append(card)
@@ -611,7 +591,7 @@ class RoutingIndex:
             return payload
 
         if navigation_only:
-            cards = [card_for(ident, score=score, route=route,
+            cards = [make_card(ident, score=score, route=route,
                               ready=(matched_closure[ident] and active_closure[ident]),
                               missing=missing_for(ident))
                      for score, ident, route in selected]
@@ -624,7 +604,7 @@ class RoutingIndex:
                     if ident in seen or unit.metadata["tier"] != "L1" or unit.status != "active":
                         return
                     seen.add(ident)
-                    found.append(card_for(
+                    found.append(make_card(
                         ident, score=scores.get(ident, FOUNDATION_SCORE), route=route,
                         ready=(matched_closure[ident] and active_closure[ident]),
                         missing=missing_for(ident)))
@@ -747,7 +727,7 @@ class RoutingIndex:
         cards = []
         for row in results:
             ident = row["id"]
-            cards.append(card_for(
+            cards.append(make_card(
                 ident, score=row["score"], route=row["route"],
                 ready=(applicability[ident].status == "matched" and not row["inheritance_excluded"]
                        and active_closure[ident]),
@@ -759,7 +739,7 @@ class RoutingIndex:
             parent = self.units[parent_id]
             if parent.metadata["tier"] != "L1" or parent_id in seen_foundation:
                 continue
-            foundation_cards.append(card_for(
+            foundation_cards.append(make_card(
                 parent_id, score=scores.get(parent_id, FOUNDATION_SCORE),
                 route="inherited_foundation",
                 ready=(parent.status == "active" and active_closure[parent_id]),
@@ -783,14 +763,7 @@ class RoutingIndex:
                    "note": "Conditions must be established. Unknown conditions are not evidence of applicability; retrieval scores are not confidence."}
         return finish(payload)
 
-    def explain_closure(self, refs, *, conditions=None, known_refs=None, domain=None,
-                        token_budget=None, mode="reuse", ledger_entries=None,
-                        bottleneck_summary=None, native_subcontext=False, goal=""):
+    def explain_closure(self, refs, **kwargs):
         """Delegate exact closure assembly so this module stays focused on query."""
         from .closure import explain_closure
-        return explain_closure(
-            self, refs, conditions=conditions, known_refs=known_refs, domain=domain,
-            token_budget=token_budget, mode=mode, ledger_entries=ledger_entries,
-            bottleneck_summary=bottleneck_summary, native_subcontext=native_subcontext,
-            goal=goal,
-        )
+        return explain_closure(self, refs, **kwargs)
